@@ -1,0 +1,4 @@
+project_id = "khayt"
+
+[functions.agent-chat]
+verify_jwt = false

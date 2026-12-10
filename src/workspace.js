@@ -2,7 +2,7 @@
 import { db } from './db.js';
 import { tools, runAgent, calculateSchoolDaysRemaining, getAiUsageCount, evaluateNextLifecycleRoute } from './agent.js';
 import { decideApproval, prepareCharityHandover } from './approvals.js';
-import { handleStaffMessage } from './chat.js';
+import { handleStaffMessage, resetChatContext } from './chat.js';
 
 const $ = (s, r) => (r || document).querySelector(s);
 
@@ -72,6 +72,19 @@ export function openWorkspace() {
   #khayt-ws .msg.staff{background:var(--fg);color:var(--bg);justify-self:end}
   #khayt-ws .msg.agent{background:var(--bg);border:1px solid var(--line)}
   #khayt-ws .msg .tu{font-size:.72rem;color:var(--mut);margin-top:.4rem;font-style:italic}
+  #khayt-ws .msg .ucards{display:grid;gap:.5rem;margin-top:.6rem}
+  #khayt-ws .msg .ucard{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:.5rem .7rem;font-size:.8rem}
+  #khayt-ws .msg .ucard b{display:block;font-size:.85rem}
+  #khayt-ws .msg .ucard small{color:var(--mut);display:block}
+  #khayt-ws .msg .ucard em{font-style:normal;color:var(--acc);font-size:.75rem}
+  #khayt-ws .msg .uacts{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.6rem}
+  #khayt-ws .msg .act-line{color:var(--mut);font-style:italic;font-size:.82rem;display:flex;align-items:center;gap:.5rem}
+  #khayt-ws .msg .act-line::before{content:"";width:.6rem;height:.6rem;border-radius:50%;border:2px solid var(--acc);border-top-color:transparent;animation:khspin .8s linear infinite}
+  @keyframes khspin{to{transform:rotate(360deg)}}
+  #khayt-ws .cform.busy #cin,#khayt-ws .cform.busy button{opacity:.6;pointer-events:none}
+  #khayt-ws .chead{display:flex;align-items:center;justify-content:space-between;gap:1rem}
+  #khayt-ws .chead .newchat{background:none;border:1.5px solid var(--line);border-radius:999px;padding:.3rem .8rem;font:600 .78rem system-ui;color:var(--fg);cursor:pointer}
+  #khayt-ws .chead .newchat:hover{border-color:var(--acc);color:var(--acc)}
   #khayt-ws .cform{display:flex;gap:.6rem;padding:.8rem;border-top:1px solid var(--line)}
   #khayt-ws .cform input{flex:1}
   #khayt-ws .task{display:flex;align-items:center;gap:.8rem;padding:.7rem 0;border-top:1px solid var(--line)}
@@ -481,41 +494,121 @@ async function paneLog(pane) {
 
 async function paneChat(pane) {
   pane.innerHTML = `
-    <h2>Ask the agent</h2>
-    <p class="sub">Questions run against real inventory through the agent's tools.</p>
+    <div class="chead"><div><h2>Ask the agent</h2>
+    <p class="sub">Speak naturally — it runs the real tools, shows its work, and asks you to approve anything that releases an item.</p></div>
+    <button class="newchat" id="newchat" type="button">New conversation</button></div>
     <div class="chat"><div class="clog" id="clog"></div>
-    <form class="cform" id="cform"><input id="cin" placeholder="e.g. What needs my attention today?" autocomplete="off"><button class="btn" type="submit">Send</button></form></div>`;
+    <form class="cform" id="cform"><input id="cin" placeholder="Try: Find uniforms unclaimed for 30 school days" autocomplete="off"><button class="btn" type="submit">Send</button></form></div>`;
   const clog = $('#clog', pane);
-  function addMsg(text, who, toolsUsed) {
+  const form = $('#cform', pane);
+  const input = $('#cin', pane);
+
+  function addMsg(text, who, opts) {
     const d = document.createElement('div');
     d.className = 'msg ' + who;
     d.textContent = text;
-    if (toolsUsed) {
+    const o = opts || {};
+    if (o.cards && o.cards.length) {
+      const wrap = document.createElement('div');
+      wrap.className = 'ucards';
+      o.cards.forEach(c => {
+        const card = document.createElement('div');
+        card.className = 'ucard';
+        const b = document.createElement('b'); b.textContent = c.title; card.appendChild(b);
+        if (c.subtitle) { const s = document.createElement('small'); s.textContent = c.subtitle; card.appendChild(s); }
+        if (c.meta) { const m = document.createElement('em'); m.textContent = c.meta; card.appendChild(m); }
+        wrap.appendChild(card);
+      });
+      d.appendChild(wrap);
+    }
+    if (o.actions && o.actions.length) {
+      const acts = document.createElement('div');
+      acts.className = 'uacts';
+      o.actions.forEach(a => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn sm';
+        btn.textContent = 'Approve: ' + a.title;
+        btn.onclick = async () => {
+          btn.disabled = true; btn.textContent = 'Approving…';
+          try {
+            const res = await decideApproval(a.approvalId, 'approve', 'Chat staff');
+            btn.textContent = 'Approved ✓';
+            addMsg('Approved. Inventory and records are updated — see the Approvals panel for the record.', 'agent');
+          } catch (err) { btn.textContent = 'Failed — try again'; btn.disabled = false; }
+        };
+        acts.appendChild(btn);
+      });
+      d.appendChild(acts);
+    }
+    if (o.toolsUsed && o.toolsUsed.length) {
       const tu = document.createElement('div');
       tu.className = 'tu';
-      tu.textContent = 'Tools used: ' + toolsUsed.join(', ');
+      tu.textContent = 'Tools used: ' + o.toolsUsed.join(', ');
       d.appendChild(tu);
     }
     clog.appendChild(d);
     clog.scrollTop = clog.scrollHeight;
+    return d;
   }
-  addMsg("Hello. I'm the Khayt agent. Ask about deadlines, sizes, requests, or tell me to prepare a charity handover.", 'agent');
+
+  function setBusy(busy) {
+    form.classList.toggle('busy', busy);
+    input.placeholder = busy ? 'The agent is working — one moment…' : input.placeholder;
+  }
+
+  function activityLine(text) {
+    let line = clog.querySelector('.act-line');
+    if (!line) {
+      const d = document.createElement('div');
+      d.className = 'msg agent';
+      const s = document.createElement('span');
+      s.className = 'act-line';
+      d.appendChild(s);
+      clog.appendChild(d);
+      line = s;
+    }
+    line.textContent = text;
+    clog.scrollTop = clog.scrollHeight;
+  }
+
+  function endActivityLine(finalText) {
+    const holder = clog.querySelector('.act-line');
+    if (holder) {
+      const d = holder.closest('.msg');
+      d.remove();
+    }
+    if (finalText) addMsg(finalText, 'agent');
+  }
+
+  addMsg("Hello. I'm the Khayt agent. Tell me what you need in your own words — I'll show you each step as I work, and I'll ask before anything leaves the school. Try: \"Find uniforms unclaimed for 30 school days\".", 'agent');
+
+  $('#newchat', pane).onclick = () => {
+    resetChatContext();
+    clog.innerHTML = '';
+    addMsg("New conversation started. What would you like me to do?", 'agent');
+  };
+
   $('#cform', pane).onsubmit = async (e) => {
     e.preventDefault();
-    const input = $('#cin', pane);
     const text = input.value.trim();
     if (!text) return;
     input.value = '';
     addMsg(text, 'staff');
-    addMsg('Working…', 'agent');
-    const working = clog.lastChild;
+    setBusy(true);
+    activityLine('Understanding your request…');
+    const timer = setTimeout(() => activityLine('Still working — checking records and applying rules…'), 4000);
     try {
-      const { reply, toolsUsed } = await handleStaffMessage(text);
-      working.remove();
-      reply.forEach(r => addMsg(r, 'agent', toolsUsed));
+      const result = await handleStaffMessage(text, activityLine);
+      clearTimeout(timer);
+      endActivityLine();
+      result.reply.forEach(r => addMsg(r, 'agent', { cards: result.cards, actions: result.actions, toolsUsed: result.toolsUsed }));
     } catch (err) {
-      working.remove();
-      addMsg('Sorry, that failed: ' + err.message, 'agent');
+      clearTimeout(timer);
+      endActivityLine('Sorry, that failed: ' + err.message + '. Nothing was changed unless a tool confirmed it.');
+    } finally {
+      setBusy(false);
+      input.focus();
     }
   };
 }

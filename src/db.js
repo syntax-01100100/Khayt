@@ -1,4 +1,4 @@
-import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm';
+import { createClient } from '@supabase/supabase-js';
 
 const url = window.KHAYT_SUPABASE_URL || import.meta.env.VITE_SUPABASE_URL;
 const key = window.KHAYT_SUPABASE_ANON_KEY || import.meta.env.VITE_SUPABASE_ANON_KEY;
