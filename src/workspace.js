@@ -3,6 +3,9 @@ import { db } from './db.js';
 import { tools, runAgent, calculateSchoolDaysRemaining, getAiUsageCount, evaluateNextLifecycleRoute } from './agent.js';
 import { decideApproval, prepareCharityHandover } from './approvals.js';
 import { handleStaffMessage, resetChatContext } from './chat.js';
+import * as cursor from './cursor.js';
+import { onActivity, getEvents } from './activity.js';
+import { runVisibleTask } from './agentRunner.js';
 
 const $ = (s, r) => (r || document).querySelector(s);
 
@@ -68,7 +71,11 @@ export function openWorkspace() {
   #khayt-ws form.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:.8rem;max-width:640px;margin-bottom:1rem}
   #khayt-ws .chat{display:grid;grid-template-rows:1fr auto;min-height:26rem;border:1px solid var(--line);border-radius:14px;background:var(--card);overflow:hidden}
   #khayt-ws .clog{padding:1rem;overflow-y:auto;display:grid;gap:.7rem;align-content:start}
-  #khayt-ws .msg{max-width:80%;padding:.6rem .9rem;border-radius:12px;font-size:.93rem}
+  #khayt-ws .msg{max-width:80%;padding:.6rem .9rem;border-radius:12px;font-size:.93rem;line-height:1.5}
+  #khayt-ws .msg b{font-weight:700}
+  #khayt-ws .msg li{margin:.15rem 0}
+  #khayt-ws .msg ul{margin:.3rem 0 .3rem 1.1rem;padding:0}
+  #khayt-ws .msg p{margin:.25rem 0}
   #khayt-ws .msg.staff{background:var(--fg);color:var(--bg);justify-self:end}
   #khayt-ws .msg.agent{background:var(--bg);border:1px solid var(--line)}
   #khayt-ws .msg .tu{font-size:.72rem;color:var(--mut);margin-top:.4rem;font-style:italic}
@@ -87,6 +94,15 @@ export function openWorkspace() {
   #khayt-ws .chead .newchat:hover{border-color:var(--acc);color:var(--acc)}
   #khayt-ws .cform{display:flex;gap:.6rem;padding:.8rem;border-top:1px solid var(--line)}
   #khayt-ws .cform input{flex:1}
+  #khayt-ws .task-card{border:1px solid var(--line);border-radius:14px;background:var(--card);padding:1rem 1.1rem;font-size:.9rem}
+  #khayt-ws .task-card .tc-head{display:flex;align-items:center;gap:.6rem;margin-bottom:.5rem}
+  #khayt-ws .task-card .tc-status{margin-left:auto;font:700 .74rem system-ui;letter-spacing:.06em;text-transform:uppercase;color:#D9A441}
+  #khayt-ws .task-card .tc-status.ok{color:#3F6B4F}
+  #khayt-ws .task-card .tc-status.bad{color:#B5482F}
+  #khayt-ws .task-card .tc-steps{margin:0 0 .4rem;padding-left:1.1rem;color:var(--mut);font-size:.84rem}
+  #khayt-ws .task-card .tc-steps li{margin:.12rem 0}
+  #khayt-ws .task-card .tc-result{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:.6rem .8rem;margin:.5rem 0;white-space:pre-wrap}
+  #khayt-ws .task-card .tc-acts{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.6rem}
   #khayt-ws .task{display:flex;align-items:center;gap:.8rem;padding:.7rem 0;border-top:1px solid var(--line)}
   #khayt-ws .task:first-child{border-top:0}
   #khayt-ws .task b{font-size:.95rem}
@@ -128,6 +144,16 @@ export function openWorkspace() {
     const b = e.target.closest('button[data-pane]');
     if (b) switchPane(b.dataset.pane);
   });
+
+  // live timeline: new events appear immediately when the log pane is open
+  onActivity((ev) => {
+    if (ev.kind !== 'task') return;
+    const feed = $('#live-feed', wsEl);
+    if (feed) feed.innerHTML = ''; // events rebuild via renderLiveEvent on pane switch
+    const st = $('#ws-status', wsEl);
+    if (st) st.dataset.agentState = 'working';
+  });
+
   switchPane('overview');
 }
 
@@ -170,8 +196,11 @@ async function refresh() { renderPane(wsEl.querySelector('#wnav button[aria-curr
 
 /* ---------------- panes ---------------- */
 
+let renderSeq = 0;
 async function renderPane(name) {
   const pane = $('#wpane', wsEl);
+  if (!pane) return;
+  const seq = ++renderSeq;
   try {
     if (name === 'overview') await paneOverview(pane);
     else if (name === 'inventory') await paneInventory(pane);
@@ -182,7 +211,10 @@ async function renderPane(name) {
     else if (name === 'chat') await paneChat(pane);
     else if (name === 'log') await paneLog(pane);
   } catch (err) {
-    pane.innerHTML = `<div class="err">Could not load this panel: ${err.message}</div>`;
+    // A newer render (or a pane switch mid-render) makes this one stale —
+    // ignore it instead of wiping the panel the user is looking at.
+    if (seq !== renderSeq) return;
+    pane.innerHTML = `<div class="err">Could not load this panel: ${err.message} <button class="btn sm" onclick="document.querySelector('#wnav button[data-pane=${name}]')?.click()">Retry</button></div>`;
   }
 }
 
@@ -265,14 +297,17 @@ async function paneInventory(pane) {
     <div id="inv-detail-box"></div>
     <div id="inv-form-box"></div>`;
 
-  // fill hold countdowns
+  // fill hold countdowns (stale-safe: stop if this render was replaced)
   for (const cell of pane.querySelectorAll('.hold-cell')) {
+    if (pane !== $('#wpane', wsEl)) return;
     const u = rows.find(r => r.id === cell.dataset.id);
+    if (!u) continue;
     if (['completed', 'returned'].includes(u.status)) { cell.textContent = '—'; continue; }
     const r = await calculateSchoolDaysRemaining(u);
     cell.textContent = r.deadlineReached ? 'Day 30 reached' : `${r.remaining} days left`;
   }
 
+  if (pane !== $('#wpane', wsEl)) return; // render replaced mid-flight
   $('#inv-q', pane).oninput = (e) => { pane.dataset.q = e.target.value; renderPane('inventory'); };
   $('#inv-status', pane).onchange = (e) => { pane.dataset.status = e.target.value; renderPane('inventory'); };
   $('#inv-sort', pane).onchange = (e) => { pane.dataset.sort = e.target.value; renderPane('inventory'); };
@@ -480,14 +515,34 @@ async function paneForecast(pane) {
 
 async function paneLog(pane) {
   const log = await db.log.list(60);
+  const live = getEvents();
   pane.innerHTML = `
     <h2>Activity log</h2>
-    <p class="sub">Chronological record of what the agent actually did. Generated by real operations.</p>
+    <p class="sub">Chronological record of what the agent actually did. Every entry comes from a real tool call or database operation — expand one to see exactly what was checked and why.</p>
+    <div class="feed" id="live-feed">${live.map(renderLiveEvent).join('') || '<p class="sub">No live activity yet this session — ask the agent to do a task.</p>'}</div>
+    <h3 style="font:700 1.2rem Fraunces,Georgia,serif;margin:1.6rem 0 .8rem">Previous runs (database)</h3>
     <div class="feed">${log.map(f => `
       <div class="fi ${f.severity === 'error' ? 'error' : f.severity === 'warning' ? 'warn' : 'ok'}">
         <small class="t">${new Date(f.created_at).toLocaleString('en-GB')} — ${f.category}</small>
         <b>${f.title}</b><small>${f.detail || ''}</small>
       </div>`).join('') || '<p class="sub">Nothing logged yet.</p>'}</div>`;
+
+  pane.querySelectorAll('.live-ev').forEach((d) => {
+    d.querySelector('summary').onclick = null; // native toggle
+  });
+}
+
+function renderLiveEvent(ev) {
+  const statusColor = ev.status === 'error' ? '#B5482F' : ev.status === 'warning' ? '#D9A441' : '#3F6B4F';
+  const detail = ev.result ? (ev.result.summary || (ev.result.error ? 'Error: ' + ev.result.error : '')) : '';
+  return `<details class="fi live-ev" style="border-left-color:${statusColor}">
+    <summary style="list-style:none;cursor:pointer;display:block">
+      <small class="t">${new Date(ev.at).toLocaleTimeString('en-GB')} — ${ev.op.replace(/_/g, ' ')}</small>
+      <b>${ev.title}</b><small>${ev.detail}</small>
+      ${ev.recordIds.length ? `<small>Records: ${ev.recordIds.join(', ')}</small>` : ''}
+    </summary>
+    ${detail ? `<pre>${detail.replace(/</g, '&lt;')}</pre>` : '<pre>No structured result recorded.</pre>'}
+  </details>`;
 }
 
 /* ---------------- chat pane ---------------- */
@@ -495,7 +550,8 @@ async function paneLog(pane) {
 async function paneChat(pane) {
   pane.innerHTML = `
     <div class="chead"><div><h2>Ask the agent</h2>
-    <p class="sub">Speak naturally — it runs the real tools, shows its work, and asks you to approve anything that releases an item.</p></div>
+    <p class="sub">Speak naturally — it runs the real tools, shows its work, and asks you to approve anything that releases an item.</p>
+    <p class="sub" id="model-line" hidden>AI engine: <b>connecting…</b></p></div>
     <button class="newchat" id="newchat" type="button">New conversation</button></div>
     <div class="chat"><div class="clog" id="clog"></div>
     <form class="cform" id="cform"><input id="cin" placeholder="Try: Find uniforms unclaimed for 30 school days" autocomplete="off"><button class="btn" type="submit">Send</button></form></div>`;
@@ -503,10 +559,36 @@ async function paneChat(pane) {
   const form = $('#cform', pane);
   const input = $('#cin', pane);
 
+  function inlineMd(s) {
+    const esc = s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    return esc.replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/(^|\s)\*([^*\n]+)\*/g, '$1<i>$2</i>').replace(/`([^`\n]+)`/g, '<code>$1</code>');
+  }
+
   function addMsg(text, who, opts) {
     const d = document.createElement('div');
     d.className = 'msg ' + who;
-    d.textContent = text;
+    if (who === 'agent') {
+      // the model replies in lightweight markdown; render it safely (no HTML from the model)
+      text.split(/\n+/).forEach(par => {
+        if (!par.trim()) return;
+        const isList = /^[*•-] /.test(par.trim());
+        let host = d;
+        if (isList) {
+          let ul = d.querySelector('ul:last-of-type');
+          if (!ul) { ul = document.createElement('ul'); d.appendChild(ul); }
+          host = ul;
+          const li = document.createElement('li');
+          li.innerHTML = inlineMd(par.trim().slice(2));
+          host.appendChild(li);
+          return;
+        }
+        const p = document.createElement('p');
+        p.innerHTML = inlineMd(par);
+        d.appendChild(p);
+      });
+    } else {
+      d.textContent = text;
+    }
     const o = opts || {};
     if (o.cards && o.cards.length) {
       const wrap = document.createElement('div');
@@ -555,6 +637,55 @@ async function paneChat(pane) {
   function setBusy(busy) {
     form.classList.toggle('busy', busy);
     input.placeholder = busy ? 'The agent is working — one moment…' : input.placeholder;
+    if (busy) cursor.setWorking(true); else cursor.setWorking(false);
+  }
+
+  /* Task card: built from real tool events of the current run. */
+  function addTaskCard(taskTitle) {
+    const card = document.createElement('div');
+    card.className = 'task-card';
+    card.innerHTML = `<div class="tc-head"><b>Task</b><span class="tc-title"></span><span class="tc-status">In progress</span></div><ul class="tc-steps"></ul><div class="tc-result" hidden></div><div class="tc-acts"></div>`;
+    card.querySelector('.tc-title').textContent = taskTitle;
+    clog.appendChild(card);
+    clog.scrollTop = clog.scrollHeight;
+    return card;
+  }
+  function taskCardStep(card, text) {
+    const li = document.createElement('li');
+    li.textContent = text;
+    card.querySelector('.tc-steps').appendChild(li);
+    clog.scrollTop = clog.scrollHeight;
+  }
+  function taskCardFinish(card, ok, resultText, toolEvents) {
+    const st = card.querySelector('.tc-status');
+    st.textContent = ok ? 'Completed' : 'Failed';
+    st.classList.add(ok ? 'ok' : 'bad');
+    const res = card.querySelector('.tc-result');
+    res.hidden = false;
+    res.textContent = resultText;
+    const acts = card.querySelector('.tc-acts');
+    const itemCodes = new Set();
+    (toolEvents || []).forEach(te => { if (te.args && te.args.item_code) itemCodes.add(te.args.item_code); });
+    if (itemCodes.size) {
+      const b = document.createElement('button');
+      b.className = 'btn sm ghost';
+      b.textContent = 'View affected uniforms';
+      b.onclick = () => switchPane('inventory');
+      acts.appendChild(b);
+    }
+    if ((toolEvents || []).some(te => ['create_routing_proposal', 'prepare_charity_handover'].includes(te.name))) {
+      const b2 = document.createElement('button');
+      b2.className = 'btn sm ghost';
+      b2.textContent = 'Review proposals';
+      b2.onclick = () => switchPane('approvals');
+      acts.appendChild(b2);
+    }
+    const b3 = document.createElement('button');
+    b3.className = 'btn sm ghost';
+    b3.textContent = 'View activity log';
+    b3.onclick = () => switchPane('log');
+    acts.appendChild(b3);
+    clog.scrollTop = clog.scrollHeight;
   }
 
   function activityLine(text) {
@@ -589,6 +720,18 @@ async function paneChat(pane) {
     addMsg("New conversation started. What would you like me to do?", 'agent');
   };
 
+  const modelLine = $('#model-line', pane);
+  function showModel(model) {
+    if (!modelLine || !model) return;
+    modelLine.hidden = false;
+    modelLine.querySelector('b').textContent = `connected — ${model} (server-side)`;
+  }
+  function showModelUnavailable() {
+    if (!modelLine) return;
+    modelLine.hidden = false;
+    modelLine.querySelector('b').textContent = 'not connected — no AI API key configured on the server';
+  }
+
   $('#cform', pane).onsubmit = async (e) => {
     e.preventDefault();
     const text = input.value.trim();
@@ -597,17 +740,32 @@ async function paneChat(pane) {
     addMsg(text, 'staff');
     setBusy(true);
     activityLine('Understanding your request…');
+    const card = addTaskCard(text);
     const timer = setTimeout(() => activityLine('Still working — checking records and applying rules…'), 4000);
     try {
-      const result = await handleStaffMessage(text, activityLine);
+      const result = await runVisibleTask(handleStaffMessage, text, {
+        activityLine,
+        setBusy,
+        onStatus: (s) => { const st = $('#ws-status', wsEl); if (st) st.textContent = s; },
+        onToolStart: (name, args, label) => { taskCardStep(card, label.replace(/…$/, '')); },
+      });
       clearTimeout(timer);
       endActivityLine();
-      result.reply.forEach(r => addMsg(r, 'agent', { cards: result.cards, actions: result.actions, toolsUsed: result.toolsUsed }));
+      if (result.unavailable) {
+        showModelUnavailable();
+        taskCardFinish(card, false, result.reply[0], result.toolEvents || []);
+      } else {
+        showModel(result.model);
+        taskCardFinish(card, true, result.reply[0], result.toolEvents || []);
+        result.reply.forEach(r => addMsg(r, 'agent', { cards: result.cards, actions: result.actions, toolsUsed: result.toolsUsed }));
+      }
     } catch (err) {
       clearTimeout(timer);
       endActivityLine('Sorry, that failed: ' + err.message + '. Nothing was changed unless a tool confirmed it.');
+      taskCardFinish(card, false, 'Failed: ' + err.message, []);
     } finally {
       setBusy(false);
+      cursor.hideCursor();
       input.focus();
     }
   };
