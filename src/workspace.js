@@ -2,7 +2,7 @@
 import { db } from './db.js';
 import { tools, runAgent, calculateSchoolDaysRemaining, getAiUsageCount, evaluateNextLifecycleRoute } from './agent.js';
 import { decideApproval, prepareCharityHandover } from './approvals.js';
-import { handleStaffMessage, resetChatContext } from './chat.js';
+import { handleStaffMessage, resetChatContext, loadChatHistory } from './chat.js';
 import * as cursor from './cursor.js';
 import { onActivity, getEvents } from './activity.js';
 import { runVisibleTask } from './agentRunner.js';
@@ -241,7 +241,7 @@ async function paneOverview(pane) {
       <div class="card ${approvals.length ? 'warn' : ''}"><span>Pending approvals</span><b>${approvals.length}</b></div>
       <div class="card ${openTasks ? 'warn' : ''}"><span>Open tasks</span><b>${openTasks}</b></div>
       <div class="card"><span>Upcoming deadlines</span><b>${deadlines.length}</b></div>
-      <div class="card"><span>AI calls (session)</span><b>${getAiUsageCount().count}</b></div>
+      <div class="card"><span>Template drafts (session)</span><b>${getAiUsageCount().count}</b></div>
     </div>
     <div style="display:flex;gap:.7rem;flex-wrap:wrap;margin-bottom:1.6rem">
       <button class="btn" id="ov-run">Run Khayt agent now</button>
@@ -503,7 +503,7 @@ async function paneForecast(pane) {
       <div class="card"><span>Family savings</span><b>Dh ${impact.familySavingsAed.toLocaleString('en')}</b></div>
       <div class="card"><span>Weight diverted</span><b>${impact.kgDiverted} kg</b></div>
       <div class="card"><span>Water avoided (est.)</span><b>${impact.waterLitres.lo.toLocaleString('en')}–${impact.waterLitres.hi.toLocaleString('en')} L</b></div>
-      <div class="card"><span>AI calls</span><b>${getAiUsageCount().count}</b></div>
+      <div class="card"><span>Template drafts</span><b>${getAiUsageCount().count}</b></div>
     </div>
     <p class="sub">Water estimate method: ${impact.waterLitres.method}. Only completed actions are counted.</p>
     <h3 style="font:700 1.2rem Fraunces,Georgia,serif;margin:1.4rem 0 .6rem">Shortages</h3>
@@ -713,6 +713,16 @@ async function paneChat(pane) {
   }
 
   addMsg("Hello. I'm the Khayt agent. Tell me what you need in your own words — I'll show you each step as I work, and I'll ask before anything leaves the school. Try: \"Find uniforms unclaimed for 30 school days\".", 'agent');
+
+  // Re-show the stored conversation for this session so closing and reopening
+  // the workspace (or refreshing) does not lose the thread.
+  (async () => {
+    const history = await loadChatHistory();
+    if (!history.length) return;
+    const greeting = clog.querySelector('.msg');
+    if (greeting) greeting.remove();
+    for (const m of history) addMsg(m.content || '', m.role === 'user' ? 'staff' : 'agent');
+  })();
 
   $('#newchat', pane).onclick = () => {
     resetChatContext();

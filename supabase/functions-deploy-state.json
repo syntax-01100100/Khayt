@@ -1,9 +1,9 @@
 {
-  "projectId": "73583715",
+  "projectId": "73665195",
   "functions": {
     "agent-chat": {
       "hasChanged": false,
-      "hash": "a2ce346d5e323829093c2551e617bbcb81ef678853b05d9ec9469933c0797ff4"
+      "hash": "950feeb2742025864a85806f9b8f34298adc3dc3f71a2719ad86b935cd9e1020"
     }
   }
 }

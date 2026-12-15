@@ -92,14 +92,15 @@ async function appendHistory(uniformId, entry) {
   await db.uniforms.update(uniformId, { action_history: hist, updated_at: new Date().toISOString() });
 }
 
-/* ---------------- AI usage (honest counter; no provider wired) ---------------- */
+/* ---------------- AI usage (honest counter: template drafting only) ---------------- */
 
 const aiState = { count: 0, available: false, provider: null };
 export function getAiUsageCount() {
   return { ...aiState };
 }
 export async function aiDraft(kind, context) {
-  // Deterministic template drafting. An LLM would slot in here behind a server key.
+  // Deterministic template drafting, counted as template drafts — NOT as AI
+  // calls. The real LLM runs server-side in the agent-chat edge function.
   aiState.count++;
   const t = {
     owner: `Hello! Good news: we found a ${context.garment_type} (size ${context.size}, ${context.condition} condition) that looks like it may belong to your family. Please reply or visit the school office to claim it — returns are always free.`,

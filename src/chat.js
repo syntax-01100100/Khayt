@@ -1,6 +1,6 @@
 /* Thin client for the Khayt conversational agent.
    All understanding, reasoning and tool selection happen server-side in the
-   agent-chat edge function, powered by a real LLM (OpenAI) with structured
+   agent-chat edge function, powered by Gemini with structured
    tool calling against the live database. This file contains no intent
    matching, no keywords and no canned replies: it opens the event stream,
    forwards live activity lines to the UI, and renders the model's reply.
@@ -19,6 +19,23 @@ function sessionId() {
     if (!id) { id = 'chat-' + crypto.randomUUID(); sessionStorage.setItem('khayt-chat-session', id); }
     return id;
   } catch { return 'chat-' + crypto.randomUUID(); }
+}
+
+export async function loadChatHistory() {
+  const sid = sessionId();
+  try {
+    const res = await fetch(`${FN_URL}?sessionId=${encodeURIComponent(sid)}`, {
+      headers: {
+        Authorization: `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
+        apikey: import.meta.env.VITE_SUPABASE_ANON_KEY,
+      },
+    });
+    if (!res.ok) return [];
+    const body = await res.json().catch(() => null);
+    return body && Array.isArray(body.messages) ? body.messages : [];
+  } catch {
+    return []; // history is a convenience; a failed load shows a fresh chat
+  }
 }
 
 export async function handleStaffMessage(text, onActivity, uiHooks) {

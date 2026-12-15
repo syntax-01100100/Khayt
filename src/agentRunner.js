@@ -67,23 +67,6 @@ export async function runVisibleTask(handleStaffMessage, userText, { activityLin
     const btn = document.querySelector(`#khayt-ws #wnav button[data-pane="${name}"]`);
     if (btn && current !== name) {
       if (onStatus) onStatus('Retrieving records');
-      btn.click();
-      await new Promise((r) => setTimeout(r, RM ? 60 : 420)); // pane renders
-    }
-    const after = paneTargets();
-    if (after.pane) {
-      await cursor.inspect(after.pane, label, 600);
-      seen.set(name, after.pane);
-    }
-  }
-
-  async function focusPane(name, label) {
-    const { nav, pane } = paneTargets();
-    const current = nav && nav.dataset ? nav.dataset.pane : null;
-    // switch panes only through the real UI: find the nav button and click it
-    const btn = document.querySelector(`#khayt-ws #wnav button[data-pane="${name}"]`);
-    if (btn && current !== name) {
-      if (onStatus) onStatus('Retrieving records');
       // visible journey: glide to the section button first, then open it
       cursor.setLabel(`Going to ${btn.textContent.trim()}`);
       await cursor.moveTo(btn, null);
@@ -116,8 +99,6 @@ export async function runVisibleTask(handleStaffMessage, userText, { activityLin
   }
 
   const hooks = {
-    showModel: null,
-    showModelUnavailable: null,
     // Each real tool call: move the cursor to the tool's pane, show the label,
     // record the structured event once the call has actually completed.
     onToolStart: async (name, args, labelText) => {
@@ -144,7 +125,6 @@ export async function runVisibleTask(handleStaffMessage, userText, { activityLin
       say(error ? `${labelTextFor(name, args)} — failed.` : `${labelTextFor(name, args)} — done.`);
       if (!error) await visitRecords(name, args, result);
     },
-    onToolError: () => {},
   };
 
   try {

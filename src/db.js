@@ -82,7 +82,7 @@ export const db = {
     list: () => all('school_calendar', '*', { col: 'holiday_date', asc: true }),
     insert: (row) => insertRow('school_calendar', row),
     delete: async (id) => {
-      const { error } = await supabase.from('school_calendar').delete().eq('id', id);
+      const { error } = await requireClient().from('school_calendar').delete().eq('id', id);
       if (error) throw new Error(error.message);
     },
   },
